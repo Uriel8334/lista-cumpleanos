@@ -1,0 +1,94 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: gifts
+// Document ID: auto-generated or client-assigned giftId
+// Access Model: Collaborative birthday wishlist accessed via private link
+//   (real-time read, create, update, and delete without mandatory login).
+//   No PII or user account fields are stored in this collection.
+// Fields:
+//   - name: string (required, 1..120 chars) - Gift title or item name
+//   - description: string (required, 0..600 chars) - Optional notes or details
+//   - link: string (required, 0..500 chars; empty string or http(s):// URL) - Reference URL
+//   - priority: string (required, enum: ['favorito', 'me_encantaria', 'idea']) - Priority tier
+//   - createdAt: timestamp (required, immutable after creation) - Creation server timestamp
+//   - updatedAt: timestamp (required) - Last modification server timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate that all required fields exist on the document
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate string type and inclusive length bounds
+    function isValidString(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate optional reference URL (empty string or http/https URL within length limit)
+    function isValidGiftLink(link) {
+      return link is string &&
+        link.size() <= 500 &&
+        (link == '' || link.matches('^https?://.+'));
+    }
+
+    // Validate gift priority against allowed enum values
+    function isValidPriority(priority) {
+      return priority is string &&
+        priority in ['favorito', 'me_encantaria', 'idea'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in both create and update)
+    // ===============================================================
+
+    function isValidGift(data) {
+      return hasOnlyAllowedFields(data, ['name', 'description', 'link', 'priority', 'createdAt', 'updatedAt']) &&
+        hasRequiredFields(data, ['name', 'description', 'link', 'priority', 'createdAt', 'updatedAt']) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.description, 0, 600) &&
+        isValidGiftLink(data.link) &&
+        isValidPriority(data.priority) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Collaborative birthday wishlist items (unauthenticated link-based access)
+    match /gifts/{giftId} {
+      allow read: if true;
+      allow create: if isValidGift(request.resource.data);
+      allow update: if isValidGift(request.resource.data) &&
+        request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if true;
+    }
+
+    // Default deny all other collections and nested subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
